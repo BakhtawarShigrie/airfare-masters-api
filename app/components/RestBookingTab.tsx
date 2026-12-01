@@ -1,7 +1,8 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import { RestResult } from "../types/flight-api";
+import RestResponseModal from "./RestResponseModal";
 
 interface RestBookingTabProps {
   restPath: string;
@@ -32,7 +33,8 @@ export default function RestBookingTab({
   restResult,
   onSendRest,
 }: RestBookingTabProps) {
-  // Check if current REST response is a valid FlightValidateRS with a sealed token
+  const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
+
   const validateInfo = React.useMemo(() => {
     if (!restResult?.ok || typeof restResult.data !== "object" || restResult.data === null) {
       return null;
@@ -156,96 +158,115 @@ export default function RestBookingTab({
   };
 
   return (
-    <div className="grid gap-6 lg:grid-cols-2">
-      <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        <h2 className="text-base font-semibold text-white">
-          Swagger REST Endpoints (https://pp-api.aiqs.link)
-        </h2>
-        <p className="text-xs text-slate-400">
-          Step 2 mein kisi flight card par{" "}
-          <strong className="text-sky-400">Validate Fare (Step 3)</strong> click karein,
-          phir yahan <strong className="text-amber-300">Send POST</strong> dabayein.
-        </p>
+    <>
+      <div className="grid gap-6 lg:grid-cols-2">
+        <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <h2 className="text-base font-semibold text-white">
+            Swagger REST Endpoints (https://pp-api.aiqs.link)
+          </h2>
+          <p className="text-xs text-slate-400">
+            Step 2 mein kisi flight card par{" "}
+            <strong className="text-sky-400">Validate Fare (Step 3)</strong> click karein,
+            phir yahan <strong className="text-amber-300">Send POST</strong> dabayein.
+          </p>
 
-        <div className="flex flex-wrap gap-1.5">
-          {SWAGGER_ENDPOINTS.map((preset) => (
-            <button
-              key={preset.path}
-              onClick={() => onRestPathChange(preset.path)}
-              className={`rounded-md border px-2.5 py-1 text-xs transition ${
-                restPath === preset.path
-                  ? "border-sky-500 bg-sky-500/20 text-sky-300"
-                  : "border-slate-700 bg-slate-800 text-slate-300 hover:border-sky-500"
-              }`}
-            >
-              {preset.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex gap-2">
-          <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-semibold text-emerald-400">
-            POST
-          </span>
-          <input
-            type="text"
-            value={restPath}
-            onChange={(e) => onRestPathChange(e.target.value)}
-            className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
-          />
-        </div>
-
-        <div>
-          <label className="mb-1 block text-xs text-slate-400">Request JSON Payload</label>
-          <textarea
-            rows={14}
-            value={restBody}
-            onChange={(e) => onRestBodyChange(e.target.value)}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-sky-200 focus:border-sky-500 focus:outline-none"
-          />
-        </div>
-
-        <button
-          onClick={onSendRest}
-          disabled={restLoading}
-          className="w-full rounded-lg bg-linear-to-r from-amber-500 to-orange-600 py-2.5 text-sm font-semibold text-white shadow hover:from-amber-400 hover:to-orange-500 disabled:opacity-50"
-        >
-          {restLoading ? "Sending Request..." : `Send POST to ${restPath}`}
-        </button>
-      </div>
-
-      <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-base font-semibold text-white">REST API Response</h3>
-          <div className="flex items-center gap-2">
-            {validateInfo && (
+          <div className="flex flex-wrap gap-1.5">
+            {SWAGGER_ENDPOINTS.map((preset) => (
               <button
-                onClick={handleBuildBookPayloadFromValidate}
-                className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
-              >
-                Use Sealed Token → Book PNR
-              </button>
-            )}
-            {restResult && (
-              <span
-                className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
-                  restResult.ok
-                    ? "bg-emerald-500/20 text-emerald-300"
-                    : "bg-rose-500/20 text-rose-300"
+                key={preset.path}
+                onClick={() => onRestPathChange(preset.path)}
+                className={`rounded-md border px-2.5 py-1 text-xs transition ${
+                  restPath === preset.path
+                    ? "border-sky-500 bg-sky-500/20 text-sky-300"
+                    : "border-slate-700 bg-slate-800 text-slate-300 hover:border-sky-500"
                 }`}
               >
-                HTTP {restResult.status} • {restResult.durationMs}ms
-              </span>
-            )}
+                {preset.label}
+              </button>
+            ))}
           </div>
+
+          <div className="flex gap-2">
+            <span className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-semibold text-emerald-400">
+              POST
+            </span>
+            <input
+              type="text"
+              value={restPath}
+              onChange={(e) => onRestPathChange(e.target.value)}
+              className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-white"
+            />
+          </div>
+
+          <div>
+            <label className="mb-1 block text-xs text-slate-400">Request JSON Payload</label>
+            <textarea
+              rows={14}
+              value={restBody}
+              onChange={(e) => onRestBodyChange(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 p-3 font-mono text-xs text-sky-200 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+
+          <button
+            onClick={onSendRest}
+            disabled={restLoading}
+            className="w-full rounded-lg bg-linear-to-r from-amber-500 to-orange-600 py-2.5 text-sm font-semibold text-white shadow hover:from-amber-400 hover:to-orange-500 disabled:opacity-50"
+          >
+            {restLoading ? "Sending Request..." : `Send POST to ${restPath}`}
+          </button>
         </div>
 
-        <pre className="h-127.5 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-300">
-          {restResult
-            ? JSON.stringify(restResult, null, 2)
-            : "// Click 'Send POST' to inspect Validate / Book / RetrievePNR response..."}
-        </pre>
+        <div className="flex flex-col rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-base font-semibold text-white">REST API Response</h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {restResult && (
+                <button
+                  type="button"
+                  onClick={() => setIsSummaryModalOpen(true)}
+                  className="rounded-md bg-sky-600 px-3 py-1 text-xs font-semibold text-white shadow hover:bg-sky-500"
+                >
+                  Visual UI View
+                </button>
+              )}
+              {validateInfo && (
+                <button
+                  type="button"
+                  onClick={handleBuildBookPayloadFromValidate}
+                  className="rounded-md bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  Use Sealed Token → Book PNR
+                </button>
+              )}
+              {restResult && (
+                <span
+                  className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
+                    restResult.ok
+                      ? "bg-emerald-500/20 text-emerald-300"
+                      : "bg-rose-500/20 text-rose-300"
+                  }`}
+                >
+                  HTTP {restResult.status} • {restResult.durationMs}ms
+                </span>
+              )}
+            </div>
+          </div>
+
+          <pre className="h-127.5 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 font-mono text-xs text-slate-300">
+            {restResult
+              ? JSON.stringify(restResult, null, 2)
+              : "// Click 'Send POST' to inspect Validate / Book / RetrievePNR response..."}
+          </pre>
+        </div>
       </div>
-    </div>
+
+      <RestResponseModal
+        isOpen={isSummaryModalOpen}
+        onClose={() => setIsSummaryModalOpen(false)}
+        restResult={restResult}
+        endpointPath={restPath}
+      />
+    </>
   );
 }
