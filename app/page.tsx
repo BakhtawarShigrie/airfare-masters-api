@@ -2,12 +2,14 @@
 
 import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import AuthCheckTab from "./components/AuthCheckTab";
+import CertificationLogsModal from "./components/CertificationLogsModal";
 import ConsoleHeader from "./components/ConsoleHeader";
 import FlightResultsPanel from "./components/FlightResultsPanel";
 import FlightSearchForm from "./components/FlightSearchForm";
 import RestBookingTab from "./components/RestBookingTab";
 import {
   AuthResult,
+  CertificationLogEntry,
   ParsedFlightOffer,
   RestResult,
   SearchEngineMode,
@@ -16,7 +18,13 @@ import {
   WsMessageItem,
 } from "./types/flight-api";
 import {
+  BookingSessionState,
+  createEmptyBookingSession,
+  extractSessionUpdateFromRest,
+} from "./utils/bookingCrudHelpers";
+import {
   buildBrowserWsConfig,
+  buildGetBrandsPayloadFromOffer,
   buildSearchPayloadJson,
   buildValidatePayloadFromOffer,
   parseSearchPacket,
@@ -37,8 +45,8 @@ const DEFAULT_REST_PAYLOAD = JSON.stringify(
           inf: 0,
           segmentGroup: [],
           tripType: "O",
-          from: "LHE",
-          to: "DXB",
+          from: "ISB",
+          to: "KHI",
           totalAmount: 0,
         },
         supplierSpecific: [{}],
@@ -53,18 +61,20 @@ const DEFAULT_REST_PAYLOAD = JSON.stringify(
   2
 );
 
-const SERVER_DEFAULT_DATES = { dep: "", ret: "" };
-let cachedClientDefaultDates: { dep: string; ret: string } | null = null;
+const SERVER_DEFAULT_DATES = { leg1: "", leg2: "" };
+let cachedClientDefaultDates: { leg1: string; leg2: string } | null = null;
+
+function addDaysIso(daysAhead: number): string {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + daysAhead);
+  return d.toISOString().split("T")[0];
+}
 
 function getClientDefaultDatesSnapshot() {
   if (!cachedClientDefaultDates) {
-    const dep = new Date();
-    dep.setUTCDate(dep.getUTCDate() + 15);
-    const ret = new Date();
-    ret.setUTCDate(ret.getUTCDate() + 22);
     cachedClientDefaultDates = {
-      dep: dep.toISOString().split("T")[0],
-      ret: ret.toISOString().split("T")[0],
+      leg1: addDaysIso(15),
+      leg2: addDaysIso(20),
     };
   }
   return cachedClientDefaultDates;
@@ -100,11 +110,11 @@ export default function AirfareApiConsole() {
   );
   const [searchForm, setSearchForm] = useState<SearchFormState>({
     searchCommand: "FlightSearchRQ",
-    tripType: "O",
-    origin: "LHE",
-    destination: "DXB",
-    departureDate: "",
-    returnDate: "",
+    tripType: "R",
+    legs: [
+      { originLocation: "ISB", destinationLocation: "KHI", departureDate: "" },
+      { originLocation: "KHI", destinationLocation: "ISB", departureDate: "" },
+    ],
     adults: 1,
     childrenCount: 0,
     infants: 0,
@@ -118,20 +128,32 @@ export default function AirfareApiConsole() {
   const [supplierMeta, setSupplierMeta] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
 
-  // Step 3: REST States
+  // Step 3: REST & Persistent CRUD Session States
   const [restPath, setRestPath] = useState("/api/air/validate");
   const [restBody, setRestBody] = useState(DEFAULT_REST_PAYLOAD);
   const [restLoading, setRestLoading] = useState(false);
   const [restResult, setRestResult] = useState<RestResult | null>(null);
-
-  const effectiveSearchForm: SearchFormState = useMemo(
-    () => ({
-      ...searchForm,
-      departureDate: searchForm.departureDate || clientDefaultDates.dep,
-      returnDate: searchForm.returnDate || clientDefaultDates.ret,
-    }),
-    [searchForm, clientDefaultDates]
+  const [bookingSession, setBookingSession] = useState<BookingSessionState>(() =>
+    createEmptyBookingSession()
   );
+
+  // Certification Logs Recorder
+  const [certLogs, setCertLogs] = useState<CertificationLogEntry[]>([]);
+  const [activeTestLabel, setActiveTestLabel] = useState("Test_1_ISB_KHI_ISB");
+  const [isCertModalOpen, setIsCertModalOpen] = useState(false);
+
+  const effectiveSearchForm: SearchFormState = useMemo(() => {
+    const resolvedLegs = searchForm.legs.map((leg, idx) => ({
+      ...leg,
+      departureDate:
+        leg.departureDate ||
+        (idx === 0 ? clientDefaultDates.leg1 : clientDefaultDates.leg2),
+    }));
+    return {
+      ...searchForm,
+      legs: resolvedLegs,
+    };
+  }, [searchForm, clientDefaultDates]);
 
   const generatedWsPayload = useMemo(
     () => buildSearchPayloadJson(effectiveSearchForm, idToken, agencyCode),
@@ -149,6 +171,94 @@ export default function AirfareApiConsole() {
   const updateSearchForm = (patch: Partial<SearchFormState>) => {
     setSearchForm((prev) => ({ ...prev, ...patch }));
     setCustomPayloadOverride(null);
+  };
+
+  const handleApplyTestPreset = (testNumber: 1 | 2 | 3 | 4 | 5) => {
+    const d1 = addDaysIso(15);
+    const d2 = addDaysIso(17);
+    const dReturn = addDaysIso(22);
+
+    setCustomPayloadOverride(null);
+    setBookingSession(createEmptyBookingSession());
+
+    if (testNumber === 1) {
+      setActiveTestLabel("Test_1_ISB_KHI_ISB_Freedom_Sup2");
+      setSearchForm({
+        searchCommand: "FlightSearchRQ",
+        tripType: "R",
+        legs: [
+          { originLocation: "ISB", destinationLocation: "KHI", departureDate: d1 },
+          { originLocation: "KHI", destinationLocation: "ISB", departureDate: dReturn },
+        ],
+        adults: 1,
+        childrenCount: 0,
+        infants: 0,
+        cabin: "Y",
+        nonStop: false,
+        preferredAirline: "",
+      });
+    } else if (testNumber === 2) {
+      setActiveTestLabel("Test_2_DXB_JNB_DXB_ET_Sup2_Reprice");
+      setSearchForm({
+        searchCommand: "FlightSearchRQ",
+        tripType: "R",
+        legs: [
+          { originLocation: "DXB", destinationLocation: "JNB", departureDate: d1 },
+          { originLocation: "JNB", destinationLocation: "DXB", departureDate: dReturn },
+        ],
+        adults: 1,
+        childrenCount: 2,
+        infants: 0,
+        cabin: "Y",
+        nonStop: false,
+        preferredAirline: "ET",
+      });
+    } else if (testNumber === 3) {
+      setActiveTestLabel("Test_3_DXB_KWI_JED_J9_Sup11_MultiCity");
+      setSearchForm({
+        searchCommand: "FlightSearchRQ",
+        tripType: "M",
+        legs: [
+          { originLocation: "DXB", destinationLocation: "KWI", departureDate: d1 },
+          { originLocation: "KWI", destinationLocation: "JED", departureDate: d2 },
+        ],
+        adults: 2,
+        childrenCount: 1,
+        infants: 1,
+        cabin: "Y",
+        nonStop: false,
+        preferredAirline: "J9",
+      });
+    } else if (testNumber === 4) {
+      setActiveTestLabel("Test_4_DXB_ISB_PA_Flexi_Sup21");
+      setSearchForm({
+        searchCommand: "FlightSearchRQ",
+        tripType: "O",
+        legs: [{ originLocation: "DXB", destinationLocation: "ISB", departureDate: d1 }],
+        adults: 2,
+        childrenCount: 1,
+        infants: 1,
+        cabin: "Y",
+        nonStop: false,
+        preferredAirline: "PA",
+      });
+    } else if (testNumber === 5) {
+      setActiveTestLabel("Test_5_DXB_SKT_DXB_FZ_ValueFlex_Sup3");
+      setSearchForm({
+        searchCommand: "FlightSearchRQ",
+        tripType: "R",
+        legs: [
+          { originLocation: "DXB", destinationLocation: "SKT", departureDate: d1 },
+          { originLocation: "SKT", destinationLocation: "DXB", departureDate: dReturn },
+        ],
+        adults: 2,
+        childrenCount: 1,
+        infants: 1,
+        cabin: "Y",
+        nonStop: false,
+        preferredAirline: "FZ",
+      });
+    }
   };
 
   const appendWsLog = (direction: WsMessageItem["direction"], content: string) => {
@@ -256,6 +366,21 @@ export default function AirfareApiConsole() {
           latestMeta ||
             `Connected via ${data.strategyUsed || "Server"} (${collectedOffers.length} offers)`
         );
+
+        setCertLogs((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-search`,
+            testLabel: activeTestLabel,
+            stepName: effectiveSearchForm.searchCommand,
+            channel: "WEBSOCKET",
+            endpoint: `${wsUrl}/message`,
+            timestamp: new Date().toISOString(),
+            status: 101,
+            request: parsedPayload,
+            response: data.packets,
+          },
+        ]);
       } else {
         setWsStatus("disconnected");
         setSupplierMeta(
@@ -307,10 +432,10 @@ export default function AirfareApiConsole() {
       };
 
       socket.onerror = () => {
-        setSupplierMeta("Browser WS Failed — Switch to 'Server Bridge (Auto)'");
+        setSupplierMeta("Browser WS Failed — Switch to 'Server Bridge (Recommended)'");
         appendWsLog(
           "error",
-          `Browser WebSocket failed for ${url}. Use 'Server Bridge (Auto)' mode so Authorization header can be sent.`
+          `Browser WebSocket failed for ${url}. Use 'Server Bridge (Recommended)' mode.`
         );
       };
 
@@ -354,8 +479,59 @@ export default function AirfareApiConsole() {
     setWsStatus("disconnected");
   };
 
-  const handlePrepareValidate = (offer: ParsedFlightOffer) => {
-    const validatePayload = buildValidatePayloadFromOffer(offer, effectiveSearchForm);
+  const handlePrepareGetBrands = (offer: ParsedFlightOffer) => {
+    const brandsPayload = buildGetBrandsPayloadFromOffer(offer, effectiveSearchForm);
+    setBookingSession((prev) =>
+      extractSessionUpdateFromRest(
+        {
+          ...createEmptyBookingSession(),
+          supplierCode: offer.supplierCode,
+          node: { agencyCode: offer.agencyCode },
+          selectCredential: offer.selectCredential,
+          searchKey: offer.searchKey,
+          supplierSpecific: {
+            ...offer.contentSupplierSpecific,
+            ...offer.indexSupplierSpecific,
+          },
+          selectedBrands: prev.selectedBrands,
+        },
+        brandsPayload,
+        null
+      )
+    );
+    setRestPath("/api/air/getBrands");
+    setRestBody(JSON.stringify(brandsPayload, null, 2));
+    setRestResult(null);
+    setActiveTab("rest");
+  };
+
+  const handlePrepareValidate = (
+    offer: ParsedFlightOffer,
+    selectedBrandIdsByOnd?: Record<number, string>
+  ) => {
+    const validatePayload = buildValidatePayloadFromOffer(
+      offer,
+      effectiveSearchForm,
+      selectedBrandIdsByOnd
+    );
+    setBookingSession((prev) =>
+      extractSessionUpdateFromRest(
+        {
+          ...createEmptyBookingSession(),
+          supplierCode: offer.supplierCode,
+          node: { agencyCode: offer.agencyCode },
+          selectCredential: offer.selectCredential,
+          searchKey: offer.searchKey,
+          supplierSpecific: {
+            ...offer.contentSupplierSpecific,
+            ...offer.indexSupplierSpecific,
+          },
+          selectedBrands: prev.selectedBrands,
+        },
+        validatePayload,
+        null
+      )
+    );
     setRestPath("/api/air/validate");
     setRestBody(JSON.stringify(validatePayload, null, 2));
     setRestResult(null);
@@ -395,6 +571,37 @@ export default function AirfareApiConsole() {
       });
       const data = (await res.json()) as RestResult;
       setRestResult(data);
+
+      // Update persistent CRUD session state
+      if (data.ok) {
+        setBookingSession((prev) =>
+          extractSessionUpdateFromRest(prev, parsedPayload, data.data)
+        );
+      }
+
+      // Record into Certification Logs
+      const reqObj =
+        typeof parsedPayload === "object" && parsedPayload !== null
+          ? (parsedPayload as Record<string, unknown>)
+          : {};
+      const cmd =
+        ((reqObj.request as Record<string, unknown>)?.content as Record<string, unknown>)
+          ?.command || restPath;
+
+      setCertLogs((prev) => [
+        ...prev,
+        {
+          id: `${Date.now()}-rest`,
+          testLabel: activeTestLabel,
+          stepName: String(cmd),
+          channel: "REST",
+          endpoint: restPath,
+          timestamp: new Date().toISOString(),
+          status: data.status,
+          request: parsedPayload,
+          response: data.data,
+        },
+      ]);
     } catch (err) {
       setRestResult({
         ok: false,
@@ -418,6 +625,8 @@ export default function AirfareApiConsole() {
         onGenerateToken={handleTestAuth}
         copiedToken={copiedToken}
         onCopyToken={handleCopyToken}
+        certLogsCount={certLogs.length}
+        onOpenCertLogs={() => setIsCertModalOpen(true)}
       />
 
       <main className="mx-auto max-w-7xl px-4 py-6">
@@ -450,7 +659,7 @@ export default function AirfareApiConsole() {
                 : "bg-slate-900 text-slate-400 hover:bg-slate-800 hover:text-slate-200"
             }`}
           >
-            Step 3: Validate Fare &amp; Booking (REST)
+            Step 3: Booking, Ancillaries &amp; Ticketing (REST)
           </button>
         </div>
 
@@ -468,6 +677,7 @@ export default function AirfareApiConsole() {
             <FlightSearchForm
               form={effectiveSearchForm}
               onUpdateForm={updateSearchForm}
+              onApplyTestPreset={handleApplyTestPreset}
               engineMode={engineMode}
               onEngineModeChange={setEngineMode}
               wsUrl={wsUrl}
@@ -486,6 +696,7 @@ export default function AirfareApiConsole() {
               supplierMeta={supplierMeta}
               wsLogs={wsLogs}
               onClearLogs={() => setWsLogs([])}
+              onSelectOfferForGetBrands={handlePrepareGetBrands}
               onSelectOfferForValidate={handlePrepareValidate}
             />
           </div>
@@ -500,9 +711,20 @@ export default function AirfareApiConsole() {
             restLoading={restLoading}
             restResult={restResult}
             onSendRest={handleTestRest}
+            session={bookingSession}
+            onUpdateSession={setBookingSession}
           />
         )}
       </main>
+
+      <CertificationLogsModal
+        isOpen={isCertModalOpen}
+        onClose={() => setIsCertModalOpen(false)}
+        logs={certLogs}
+        activeTestLabel={activeTestLabel}
+        onTestLabelChange={setActiveTestLabel}
+        onClearLogs={() => setCertLogs([])}
+      />
     </div>
   );
 }

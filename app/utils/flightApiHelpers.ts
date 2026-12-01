@@ -1,4 +1,5 @@
 import {
+  OndLegInput,
   ParsedFlightOffer,
   SearchFormState,
   WsHandshakeMode,
@@ -43,33 +44,39 @@ export function buildBrowserWsConfig(
   }
 }
 
+export function getNormalizedLegs(form: SearchFormState): OndLegInput[] {
+  if (form.tripType === "O") {
+    return form.legs.slice(0, 1);
+  }
+  if (form.tripType === "R") {
+    const first = form.legs[0] || {
+      originLocation: "ISB",
+      destinationLocation: "KHI",
+      departureDate: "",
+    };
+    const second = form.legs[1] || {
+      originLocation: first.destinationLocation,
+      destinationLocation: first.originLocation,
+      departureDate: first.departureDate,
+    };
+    return [first, second];
+  }
+  return form.legs;
+}
+
 export function buildSearchPayloadJson(
   form: SearchFormState,
   idToken: string,
   agencyCode: string
 ): string {
   const totalUnits = form.adults + form.childrenCount + form.infants;
-  const ondPairs =
-    form.tripType === "R" && form.returnDate
-      ? [
-          {
-            departureDate: formatToApiDate(form.departureDate),
-            originLocation: form.origin.trim().toUpperCase(),
-            destinationLocation: form.destination.trim().toUpperCase(),
-          },
-          {
-            departureDate: formatToApiDate(form.returnDate),
-            originLocation: form.destination.trim().toUpperCase(),
-            destinationLocation: form.origin.trim().toUpperCase(),
-          },
-        ]
-      : [
-          {
-            departureDate: formatToApiDate(form.departureDate),
-            originLocation: form.origin.trim().toUpperCase(),
-            destinationLocation: form.destination.trim().toUpperCase(),
-          },
-        ];
+  const activeLegs = getNormalizedLegs(form);
+
+  const ondPairs = activeLegs.map((leg) => ({
+    departureDate: formatToApiDate(leg.departureDate),
+    originLocation: leg.originLocation.trim().toUpperCase(),
+    destinationLocation: leg.destinationLocation.trim().toUpperCase(),
+  }));
 
   const airlines = form.preferredAirline
     .split(",")
@@ -195,11 +202,13 @@ export function parseSearchPacket(
   return { metaText, offers };
 }
 
-export function buildValidatePayloadFromOffer(
+function extractSegmentGroupFromOffer(
   offer: ParsedFlightOffer,
-  form: SearchFormState
-): Record<string, unknown> {
+  form: SearchFormState,
+  selectedBrandIdsByOnd?: Record<number, string>
+): Array<Record<string, unknown>> {
   const segmentGroup: Array<Record<string, unknown>> = [];
+  const legs = getNormalizedLegs(form);
 
   offer.ondPairs.forEach((pair, ondIdx) => {
     const details = Array.isArray(pair.flightDetails)
@@ -214,7 +223,12 @@ export function buildValidatePayloadFromOffer(
       const dt = (info.dateTime as Record<string, unknown>) || {};
       const loc = (info.location as Record<string, unknown>) || {};
       const comp = (info.companyId as Record<string, unknown>) || {};
-      const matchingBrand = offer.brands?.find((b) => Number(b.ondID) === ondIdx);
+
+      const chosenBrandId =
+        selectedBrandIdsByOnd?.[ondIdx] ||
+        (offer.brands?.find((b) => Number(b.ondID) === ondIdx)?.brandId as
+          | string
+          | undefined);
 
       const segEntry: Record<string, unknown> = {
         flifo: {
@@ -225,8 +239,8 @@ export function buildValidatePayloadFromOffer(
             arrTime: dt.arrTime || "",
           },
           location: {
-            depAirport: loc.depAirport || form.origin,
-            arrAirport: loc.arrAirport || form.destination,
+            depAirport: loc.depAirport || legs[ondIdx]?.originLocation || "DXB",
+            arrAirport: loc.arrAirport || legs[ondIdx]?.destinationLocation || "ISB",
           },
           mktgAirline: comp.mktgAirline || offer.issuingAirline,
           operAirline: comp.operAirline || offer.issuingAirline,
@@ -240,18 +254,101 @@ export function buildValidatePayloadFromOffer(
         },
       };
 
-      if (matchingBrand?.brandId) {
-        segEntry.brandId = String(matchingBrand.brandId);
+      if (chosenBrandId) {
+        segEntry.brandId = String(chosenBrandId);
       }
 
       segmentGroup.push(segEntry);
     });
   });
 
-  const mergedSupplierSpecific = {
+  return segmentGroup;
+}
+
+export function buildGetBrandsPayloadFromOffer(
+  offer: ParsedFlightOffer,
+  form: SearchFormState
+): Record<string, unknown> {
+  const legs = getNormalizedLegs(form);
+  const firstOrigin = legs[0]?.originLocation.toUpperCase() || "ISB";
+  const lastDest =
+    legs[legs.length - 1]?.destinationLocation.toUpperCase() || "KHI";
+
+  return {
+    request: {
+      service: "FlightRQ",
+      supplierCodes: [offer.supplierCode],
+      node: { agencyCode: offer.agencyCode },
+      ...(offer.searchKey ? { searchKey: offer.searchKey } : {}),
+      content: {
+        command: "FlightBrandRQ",
+        brandRequest: {
+          adt: form.adults,
+          chd: form.childrenCount,
+          inf: form.infants,
+          segmentGroup: extractSegmentGroupFromOffer(offer, form),
+          tripType: form.tripType,
+          from: firstOrigin,
+          to: lastDest,
+        },
+        supplierSpecific: {
+          ...offer.contentSupplierSpecific,
+          ...offer.indexSupplierSpecific,
+        },
+      },
+      selectCredential: offer.selectCredential,
+    },
+  };
+}
+
+export function buildValidatePayloadFromOffer(
+  offer: ParsedFlightOffer,
+  form: SearchFormState,
+  selectedBrandIdsByOnd?: Record<number, string>
+): Record<string, unknown> {
+  const legs = getNormalizedLegs(form);
+  const firstOrigin = legs[0]?.originLocation.toUpperCase() || "ISB";
+  const lastDest =
+    legs[legs.length - 1]?.destinationLocation.toUpperCase() || "KHI";
+
+  const segmentGroup = extractSegmentGroupFromOffer(
+    offer,
+    form,
+    selectedBrandIdsByOnd
+  );
+
+  // If embedded brands were selected per OND, build supplierSpecific array per OND
+  const baseSuppSpec = {
     ...offer.contentSupplierSpecific,
     ...offer.indexSupplierSpecific,
   };
+
+  let supplierSpecificList: Array<Record<string, unknown>> = [baseSuppSpec];
+  let effectiveTotalAmount = offer.totalFare;
+
+  if (offer.brands && offer.brands.length > 0 && selectedBrandIdsByOnd) {
+    const selectedBrands = Object.entries(selectedBrandIdsByOnd)
+      .map(([ondStr, bId]) =>
+        offer.brands?.find(
+          (b) => Number(b.ondID) === Number(ondStr) && String(b.brandId) === bId
+        )
+      )
+      .filter((b): b is Record<string, unknown> => Boolean(b));
+
+    if (selectedBrands.length > 0) {
+      supplierSpecificList = selectedBrands.map((b) => ({
+        ...baseSuppSpec,
+        ...(typeof b.supplierSpecific === "object" && b.supplierSpecific !== null
+          ? (b.supplierSpecific as Record<string, unknown>)
+          : {}),
+      }));
+      const summed = selectedBrands.reduce(
+        (acc, b) => acc + Number(b.total || 0),
+        0
+      );
+      if (summed > 0) effectiveTotalAmount = summed;
+    }
+  }
 
   return {
     request: {
@@ -270,14 +367,102 @@ export function buildValidatePayloadFromOffer(
           inf: form.infants,
           segmentGroup,
           tripType: form.tripType,
-          from: form.origin.toUpperCase(),
-          to: form.destination.toUpperCase(),
-          totalAmount: offer.totalFare,
+          from: firstOrigin,
+          to: lastDest,
+          totalAmount: effectiveTotalAmount,
           ...(offer.dealCode ? { dealCode: offer.dealCode } : {}),
         },
-        supplierSpecific: [mergedSupplierSpecific],
+        supplierSpecific: supplierSpecificList,
       },
       selectCredential: offer.selectCredential,
     },
   };
+}
+
+export function generateTravelerList(
+  adt: number,
+  chd: number,
+  inf: number,
+  includeFullDocs: boolean
+): Array<Record<string, unknown>> {
+  const list: Array<Record<string, unknown>> = [];
+
+  for (let i = 1; i <= adt; i++) {
+    const base: Record<string, unknown> = {
+      code: `AD${i}`,
+      paxType: "ADT",
+      gender: i % 2 === 1 ? "Male" : "Female",
+      salutation: i % 2 === 1 ? "Mr" : "Mrs",
+      givenName: i === 1 ? "Muhammad" : `Adult${i}`,
+      surName: "Khan",
+    };
+    if (includeFullDocs) {
+      base.birthDate = `1${i}-05-1990`;
+      base.docType = "1";
+      base.documentNumber = `PK100200${i}`;
+      base.docIssueCountry = "PK";
+      base.expiryDate = "15-05-2031";
+      base.nationality = "PK";
+      if (i === 1) {
+        base.leadPax = true;
+        base.contact = {
+          emailList: [
+            {
+              emailId: "info@flywonder.pk",
+              emailType: { id: 1, name: "Personal" },
+            },
+          ],
+          phoneList: [
+            {
+              number: "3001234567",
+              phoneType: { id: 1, name: "Mobile" },
+            },
+          ],
+        };
+      }
+    }
+    list.push(base);
+  }
+
+  for (let i = 1; i <= chd; i++) {
+    const base: Record<string, unknown> = {
+      code: `CH${i}`,
+      paxType: "CHD",
+      gender: i % 2 === 1 ? "Male" : "Female",
+      salutation: i % 2 === 1 ? "Mstr" : "Miss",
+      givenName: `Child${i}`,
+      surName: "Khan",
+    };
+    if (includeFullDocs) {
+      base.birthDate = `1${i}-08-2018`;
+      base.docType = "1";
+      base.documentNumber = `PK200300${i}`;
+      base.docIssueCountry = "PK";
+      base.expiryDate = "15-05-2031";
+      base.nationality = "PK";
+    }
+    list.push(base);
+  }
+
+  for (let i = 1; i <= inf; i++) {
+    const base: Record<string, unknown> = {
+      code: `IN${i}`,
+      paxType: "INF",
+      gender: "Male",
+      salutation: "Mstr",
+      givenName: `Infant${i}`,
+      surName: "Khan",
+    };
+    if (includeFullDocs) {
+      base.birthDate = `1${i}-02-2025`;
+      base.docType = "1";
+      base.documentNumber = `PK300400${i}`;
+      base.docIssueCountry = "PK";
+      base.expiryDate = "15-05-2031";
+      base.nationality = "PK";
+    }
+    list.push(base);
+  }
+
+  return list;
 }

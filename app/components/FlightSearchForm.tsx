@@ -2,6 +2,7 @@
 
 import React from "react";
 import {
+  OndLegInput,
   SearchEngineMode,
   SearchFormState,
   WsHandshakeMode,
@@ -10,6 +11,7 @@ import {
 interface FlightSearchFormProps {
   form: SearchFormState;
   onUpdateForm: (patch: Partial<SearchFormState>) => void;
+  onApplyTestPreset: (testNumber: 1 | 2 | 3 | 4 | 5) => void;
   engineMode: SearchEngineMode;
   onEngineModeChange: (mode: SearchEngineMode) => void;
   wsUrl: string;
@@ -24,9 +26,22 @@ interface FlightSearchFormProps {
   onDisconnect: () => void;
 }
 
+const TEST_PRESETS: Array<{
+  num: 1 | 2 | 3 | 4 | 5;
+  label: string;
+  hint: string;
+}> = [
+  { num: 1, label: "Test 1: ISB-KHI-ISB", hint: "1 ADT • Sup #2 • Freedom • Void+Cancel" },
+  { num: 2, label: "Test 2: DXB-JNB-DXB", hint: "1 ADT 2 CHD • ET • Sup #2 • Reprice" },
+  { num: 3, label: "Test 3: DXB-KWI-JED", hint: "Multi-City • 2A 1C 1I • J9 • Sup #11" },
+  { num: 4, label: "Test 4: DXB-ISB", hint: "One-Way • 2A 1C 1I • PA Flexi • Sup #21" },
+  { num: 5, label: "Test 5: DXB-SKT-DXB", hint: "Round • 2A 1C 1I • FZ Value+Flex • Sup #3" },
+];
+
 export default function FlightSearchForm({
   form,
   onUpdateForm,
+  onApplyTestPreset,
   engineMode,
   onEngineModeChange,
   wsUrl,
@@ -40,8 +55,86 @@ export default function FlightSearchForm({
   onSearch,
   onDisconnect,
 }: FlightSearchFormProps) {
+  const handleTripTypeChange = (newType: "O" | "R" | "M") => {
+    const firstLeg = form.legs[0] || {
+      originLocation: "ISB",
+      destinationLocation: "KHI",
+      departureDate: "",
+    };
+
+    if (newType === "O") {
+      onUpdateForm({ tripType: "O", legs: [firstLeg] });
+    } else if (newType === "R") {
+      const secondLeg: OndLegInput = form.legs[1] || {
+        originLocation: firstLeg.destinationLocation,
+        destinationLocation: firstLeg.originLocation,
+        departureDate: firstLeg.departureDate,
+      };
+      onUpdateForm({ tripType: "R", legs: [firstLeg, secondLeg] });
+    } else {
+      const secondLeg: OndLegInput = form.legs[1] || {
+        originLocation: firstLeg.destinationLocation,
+        destinationLocation: "JED",
+        departureDate: firstLeg.departureDate,
+      };
+      onUpdateForm({ tripType: "M", legs: [firstLeg, secondLeg] });
+    }
+  };
+
+  const handleLegChange = (idx: number, patch: Partial<OndLegInput>) => {
+    const updated = form.legs.map((leg, i) => (i === idx ? { ...leg, ...patch } : leg));
+    // Auto-mirror return origin/destination in Round-Trip mode
+    if (form.tripType === "R" && idx === 0 && updated[1]) {
+      if (patch.originLocation !== undefined) {
+        updated[1] = { ...updated[1], destinationLocation: patch.originLocation };
+      }
+      if (patch.destinationLocation !== undefined) {
+        updated[1] = { ...updated[1], originLocation: patch.destinationLocation };
+      }
+    }
+    onUpdateForm({ legs: updated });
+  };
+
+  const handleAddLeg = () => {
+    const lastLeg = form.legs[form.legs.length - 1];
+    const nextLeg: OndLegInput = {
+      originLocation: lastLeg?.destinationLocation || "KWI",
+      destinationLocation: "JED",
+      departureDate: lastLeg?.departureDate || "",
+    };
+    onUpdateForm({ tripType: "M", legs: [...form.legs, nextLeg] });
+  };
+
+  const handleRemoveLeg = (idx: number) => {
+    if (form.legs.length <= 2) return;
+    onUpdateForm({ legs: form.legs.filter((_, i) => i !== idx) });
+  };
+
   return (
     <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-5 lg:col-span-5">
+      {/* Certification Test Presets */}
+      <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
+        <div className="mb-2 flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">
+            1-Click Certification Test Presets
+          </span>
+          <span className="text-[10px] text-amber-200/80">Auto-fills Route &amp; Pax</span>
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {TEST_PRESETS.map((preset) => (
+            <button
+              key={preset.num}
+              type="button"
+              title={preset.hint}
+              onClick={() => onApplyTestPreset(preset.num)}
+              className="rounded-md border border-amber-500/40 bg-slate-950 px-2 py-1 text-[11px] font-medium text-amber-200 transition hover:bg-amber-500/20"
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
       <div className="flex items-center justify-between">
         <h2 className="text-base font-semibold text-white">Search Flights</h2>
         <select
@@ -58,47 +151,18 @@ export default function FlightSearchForm({
         </select>
       </div>
 
-      {/* Connection Engine Toggle */}
-      <div className="rounded-lg border border-slate-800 bg-slate-950 p-2.5">
-        <span className="mb-1.5 block text-[11px] font-medium text-slate-400">
-          Connection Method:
-        </span>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => onEngineModeChange("server_bridge")}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-              engineMode === "server_bridge"
-                ? "bg-emerald-600 text-white"
-                : "bg-slate-900 text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Server Bridge (Auto)
-          </button>
-          <button
-            type="button"
-            onClick={() => onEngineModeChange("browser_direct")}
-            className={`rounded-md px-2.5 py-1.5 text-xs font-medium transition ${
-              engineMode === "browser_direct"
-                ? "bg-sky-600 text-white"
-                : "bg-slate-900 text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            Browser Direct WS
-          </button>
-        </div>
-      </div>
-
-      {/* Trip Type & Non-Stop */}
+      {/* Trip Type (O / R / M) & Non-Stop */}
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex gap-2">
+        <div className="flex gap-1.5">
           {[
             { code: "O", label: "One Way" },
             { code: "R", label: "Round Trip" },
+            { code: "M", label: "Multi-City" },
           ].map((t) => (
             <button
               key={t.code}
-              onClick={() => onUpdateForm({ tripType: t.code as "O" | "R" })}
+              type="button"
+              onClick={() => handleTripTypeChange(t.code as "O" | "R" | "M")}
               className={`rounded-lg px-3 py-1.5 text-xs font-medium ${
                 form.tripType === t.code
                   ? "bg-sky-600 text-white"
@@ -117,51 +181,89 @@ export default function FlightSearchForm({
             onChange={(e) => onUpdateForm({ nonStop: e.target.checked })}
             className="rounded border-slate-700 bg-slate-950 text-sky-500"
           />
-          Direct Flights Only
+          Direct Only
         </label>
       </div>
 
-      {/* Origin / Destination / Dates */}
-      <div className="grid grid-cols-2 gap-3">
-        <div>
-          <label className="mb-1 block text-xs text-slate-400">From (IATA)</label>
-          <input
-            type="text"
-            maxLength={3}
-            value={form.origin}
-            onChange={(e) => onUpdateForm({ origin: e.target.value.toUpperCase() })}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold uppercase text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-400">To (IATA)</label>
-          <input
-            type="text"
-            maxLength={3}
-            value={form.destination}
-            onChange={(e) => onUpdateForm({ destination: e.target.value.toUpperCase() })}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm font-bold uppercase text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-400">Departure Date</label>
-          <input
-            type="date"
-            value={form.departureDate}
-            onChange={(e) => onUpdateForm({ departureDate: e.target.value })}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white"
-          />
-        </div>
-        <div>
-          <label className="mb-1 block text-xs text-slate-400">Return Date</label>
-          <input
-            type="date"
-            disabled={form.tripType === "O"}
-            value={form.returnDate}
-            onChange={(e) => onUpdateForm({ returnDate: e.target.value })}
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white disabled:opacity-40"
-          />
-        </div>
+      {/* Dynamic Flight Legs (1 for O, 2 for R, 2+ for M) */}
+      <div className="space-y-2.5">
+        {form.legs.map((leg, idx) => (
+          <div
+            key={idx}
+            className="rounded-lg border border-slate-800 bg-slate-950/90 p-3"
+          >
+            <div className="mb-1.5 flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase text-sky-400">
+                {form.tripType === "R"
+                  ? idx === 0
+                    ? "Outbound Leg"
+                    : "Return Leg"
+                  : `Flight Leg ${idx + 1}`}
+              </span>
+              {form.tripType === "M" && form.legs.length > 2 && (
+                <button
+                  type="button"
+                  onClick={() => handleRemoveLeg(idx)}
+                  className="text-[11px] text-rose-400 hover:underline"
+                >
+                  Remove
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="mb-0.5 block text-[10px] text-slate-400">From</label>
+                <input
+                  type="text"
+                  maxLength={3}
+                  value={leg.originLocation}
+                  onChange={(e) =>
+                    handleLegChange(idx, {
+                      originLocation: e.target.value.toUpperCase(),
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold uppercase text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] text-slate-400">To</label>
+                <input
+                  type="text"
+                  maxLength={3}
+                  value={leg.destinationLocation}
+                  onChange={(e) =>
+                    handleLegChange(idx, {
+                      destinationLocation: e.target.value.toUpperCase(),
+                    })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-xs font-bold uppercase text-white"
+                />
+              </div>
+              <div>
+                <label className="mb-0.5 block text-[10px] text-slate-400">Date</label>
+                <input
+                  type="date"
+                  value={leg.departureDate}
+                  onChange={(e) =>
+                    handleLegChange(idx, { departureDate: e.target.value })
+                  }
+                  className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1.5 text-xs text-white"
+                />
+              </div>
+            </div>
+          </div>
+        ))}
+
+        {form.tripType === "M" && (
+          <button
+            type="button"
+            onClick={handleAddLeg}
+            className="w-full rounded-lg border border-dashed border-sky-500/40 bg-sky-500/10 py-1.5 text-xs font-semibold text-sky-300 hover:bg-sky-500/20"
+          >
+            + Add Another Multi-City Leg
+          </button>
+        )}
       </div>
 
       {/* Passengers & Cabin */}
@@ -225,7 +327,7 @@ export default function FlightSearchForm({
         </div>
       </div>
 
-      {/* Preferred Airline & Handshake Option */}
+      {/* Preferred Airline & Connection Mode */}
       <div className="grid grid-cols-2 gap-3">
         <div>
           <label className="mb-1 block text-xs text-slate-400">
@@ -233,17 +335,38 @@ export default function FlightSearchForm({
           </label>
           <input
             type="text"
-            placeholder="e.g. EK, PK, FZ"
+            placeholder="e.g. ET, J9, PA, FZ"
             value={form.preferredAirline}
             onChange={(e) => onUpdateForm({ preferredAirline: e.target.value })}
             className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs uppercase text-white placeholder-slate-600"
           />
         </div>
         <div>
-          <label className="mb-1 block text-xs text-slate-400">
-            {engineMode === "browser_direct" ? "Browser WS Mode" : "WSS Endpoint"}
-          </label>
-          {engineMode === "browser_direct" ? (
+          <label className="mb-1 block text-xs text-slate-400">Connection Mode</label>
+          <select
+            value={engineMode}
+            onChange={(e) => onEngineModeChange(e.target.value as SearchEngineMode)}
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-emerald-300"
+          >
+            <option value="server_bridge">Server Bridge (Recommended)</option>
+            <option value="browser_direct">Browser Direct WS</option>
+          </select>
+        </div>
+      </div>
+
+      {engineMode === "browser_direct" && (
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="mb-1 block text-xs text-slate-400">WSS Endpoint</label>
+            <input
+              type="text"
+              value={wsUrl}
+              onChange={(e) => onWsUrlChange(e.target.value)}
+              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-300"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-slate-400">Browser Handshake</label>
             <select
               value={wsHandshakeMode}
               onChange={(e) =>
@@ -251,21 +374,14 @@ export default function FlightSearchForm({
               }
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-2 text-xs text-sky-300"
             >
-              <option value="raw">Raw wss:// (No Query)</option>
-              <option value="subprotocol_bearer">Subprotocol (Bearer, Token)</option>
+              <option value="raw">Raw wss://</option>
+              <option value="subprotocol_bearer">Subprotocol Bearer</option>
               <option value="path_message">Path /message</option>
-              <option value="query_token">Query ?token=...</option>
+              <option value="query_token">Query ?token=</option>
             </select>
-          ) : (
-            <input
-              type="text"
-              value={wsUrl}
-              onChange={(e) => onWsUrlChange(e.target.value)}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-300"
-            />
-          )}
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Raw FlightRQ JSON */}
       <div>
@@ -284,7 +400,7 @@ export default function FlightSearchForm({
           )}
         </div>
         <textarea
-          rows={7}
+          rows={6}
           value={effectivePayload}
           onChange={(e) => onPayloadOverride(e.target.value)}
           className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 font-mono text-[11px] text-amber-200 focus:border-sky-500 focus:outline-none"

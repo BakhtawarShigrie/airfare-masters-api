@@ -27,13 +27,16 @@ export type WsHandshakeMode =
   | "path_message"
   | "query_token";
 
+export interface OndLegInput {
+  originLocation: string;
+  destinationLocation: string;
+  departureDate: string; // YYYY-MM-DD in UI, converted to DD-MM-YYYY for API
+}
+
 export interface SearchFormState {
   searchCommand: "FlightSearchRQ" | "CalendarSearchRQ";
-  tripType: "O" | "R";
-  origin: string;
-  destination: string;
-  departureDate: string;
-  returnDate: string;
+  tripType: "O" | "R" | "M";
+  legs: OndLegInput[];
   adults: number;
   childrenCount: number;
   infants: number;
@@ -73,4 +76,16 @@ export interface RestResult {
   targetUrl?: string;
   data?: unknown;
   error?: string;
+}
+
+export interface CertificationLogEntry {
+  id: string;
+  testLabel: string;
+  stepName: string;
+  channel: "WEBSOCKET" | "REST";
+  endpoint: string;
+  timestamp: string;
+  status: number | string;
+  request: unknown;
+  response: unknown;
 }

@@ -11,6 +11,8 @@ interface ConsoleHeaderProps {
   onGenerateToken: () => void;
   copiedToken: boolean;
   onCopyToken: () => void;
+  certLogsCount: number;
+  onOpenCertLogs: () => void;
 }
 
 export default function ConsoleHeader({
@@ -22,6 +24,8 @@ export default function ConsoleHeader({
   onGenerateToken,
   copiedToken,
   onCopyToken,
+  certLogsCount,
+  onOpenCertLogs,
 }: ConsoleHeaderProps) {
   return (
     <>
@@ -29,21 +33,29 @@ export default function ConsoleHeader({
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-4">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">
-              Airfare Masters — Live Flight API Console
+              Airfare Masters — Live Flight API &amp; Certification Console
             </h1>
             <p className="text-xs text-slate-400">
-              Cognito Auth (<code className="text-sky-400">/client/user/signin/initiate</code>) •
-              WebSocket Search (<code className="text-sky-400">FlightSearchRQ</code>) • Swagger REST
-              Booking
+              Cognito Auth • WebSocket Search (O/R/M + Calendar) • Swagger Booking,
+              Ancillaries &amp; Reprice
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 text-xs">
+            <button
+              type="button"
+              onClick={onOpenCertLogs}
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 font-semibold text-amber-300 transition hover:bg-amber-500/25"
+            >
+              Certification Logs ({certLogsCount})
+            </button>
+
             {agencyCode && (
               <span className="rounded-full border border-indigo-500/30 bg-indigo-500/15 px-3 py-1 font-mono text-indigo-300">
                 Agency: {agencyCode}
               </span>
             )}
+
             <span
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-medium ${
                 idToken
